@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QuickCall - Video Chat</title>
+    <!-- Tailwind CSS for Styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React and ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel for JSX transformation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- PeerJS for WebRTC -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@0.424.0/dist/umd/lucide.min.js"></script>
+    <style>
+        .mirror { transform: scaleX(-1); }
+        @keyframes wiggle {
+            0%, 100% { transform: rotate(0deg); }
+            25% { transform: rotate(-10deg); }
+            75% { transform: rotate(10deg); }
+        }
+        .animate-wiggle { animation: wiggle 0.5s infinite; }
+        @keyframes bounce-short {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+        .animate-bounce-short { animation: bounce-short 2s infinite; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // Corrected Lucide Icon Component Helper
+        const Icon = ({ name, className }) => {
+            const iconRef = useRef(null);
+
+            useEffect(() => {
+                if (window.lucide && iconRef.current) {
+                    // lucide.createIcons updates elements with data-lucide attribute
+                    window.lucide.createIcons();
+                }
+            }, [name, className]);
+
+            return (
+                <i 
+                    ref={iconRef} 
+                    data-lucide={name.toLowerCase()} 
+                    className={className}
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                ></i>
+            );
+        };
+
+        function App() {
+            const [step, setStep] = useState('register'); 
+            const [user, setUser] = useState({ name: '', phone: '', id: '' });
+            const [targetId, setTargetId] = useState('');
+            const [peer, setPeer] = useState(null);
+            const [stream, setStream] = useState(null);
+            const [remoteStream, setRemoteStream] = useState(null);
+            const [incomingCall, setIncomingCall] = useState(null);
+            const [errorMessage, setErrorMessage] = useState('');
+            const [isChecking, setIsChecking] = useState(false);
+
+            const localVideoRef = useRef(null);
+            const remoteVideoRef = useRef(null);
+            const currentCallRef = useRef(null);
+
+            const handleRegister = (e) => {
+                e.preventDefault();
+                if (user.name && user.phone) {
+                    const randomId = Math.floor(100000 + Math.random() * 900000).toString();
+                    const newPeer = new Peer(randomId);
+
+                    newPeer.on('open', (id) => {
+                        setUser(prev => ({ ...prev, id }));
+                        setPeer(newPeer);
+                        setStep('dashboard');
+                    });
+
+                    newPeer.on('error', (err) => {
+                        if (err.type === 'peer-unavailable') {
+                            setErrorMessage("User is currently offline.");
+                        } else {
+                            setErrorMessage("Connection error: " + err.type);
+                        }
+                        setIsChecking(false);
+                    });
+
+                    newPeer.on('call', (call) => {
+                        setIncomingCall(call);
+                    });
+
+                    newPeer.on('connection', (conn) => {
+                        conn.on('open', () => {
+                            conn.send('pong');
+                            setTimeout(() => conn.close(), 1000);
+                        });
+                    });
+                }
+            };
+
+            const getMedia = async () => {
+                try {
+                    const userStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                    setStream(userStream);
+                    return userStream;
+                } catch (err) {
+                    setErrorMessage("Camera access denied.");
+                    return null;
+                }
+            };
+
+            useEffect(() => {
+                if (stream && localVideoRef.current) {
+                    localVideoRef.current.srcObject = stream;
+                }
+            }, [stream, step]);
+
+            const checkOnlineAndCall = async () => {
+                if (!targetId || targetId === user.id) return;
+                setIsChecking(true);
+                setErrorMessage('');
+
+                const conn = peer.connect(targetId);
+                let timeout = setTimeout(() => {
+                    conn.close();
+                    setErrorMessage("User is offline");
+                    setIsChecking(false);
+                }, 4000);
+
+                conn.on('open', () => {
+                    clearTimeout(timeout);
+                    conn.close();
+                    setIsChecking(false);
+                    makeCall();
+                });
+            };
+
+            const makeCall = async () => {
+                const userStream = await getMedia();
+                if (!userStream) return;
+                const call = peer.call(targetId, userStream);
+                setupCallHandlers(call);
+                setStep('calling');
+            };
+
+            const answerCall = async () => {
+                const userStream = await getMedia();
+                if (!userStream || !incomingCall) return;
+                incomingCall.answer(userStream);
+                setupCallHandlers(incomingCall);
+                setIncomingCall(null);
+                setStep('incall');
+            };
+
+            const endCall = () => {
+                if (currentCallRef.current) currentCallRef.current.close();
+                if (stream) {
+                    stream.getTracks().forEach(track => track.stop());
+                }
+                setStream(null);
+                setRemoteStream(null);
+                setIncomingCall(null);
+                setStep('dashboard');
+            };
+
+            const setupCallHandlers = (call) => {
+                currentCallRef.current = call;
+                call.on('stream', (rStream) => {
+                    setRemoteStream(rStream);
+                    setStep('incall');
+                });
+                call.on('close', endCall);
+                call.on('error', endCall);
+            };
+
+            useEffect(() => {
+                if (remoteStream && remoteVideoRef.current) {
+                    remoteVideoRef.current.srcObject = remoteStream;
+                }
+            }, [remoteStream]);
+
+            return (
+                <div className="min-h-screen flex flex-col items-center justify-center p-4">
+                    
+                    {step === 'register' && (
+                        <div className="w-full max-w-md bg-white rounded-3xl shadow-xl p-8 border border-slate-100">
+                            <div className="flex flex-col items-center mb-8">
+                                <div className="bg-blue-600 p-4 rounded-2xl shadow-lg mb-4">
+                                    <Icon name="video" className="text-white w-8 h-8" />
+                                </div>
+                                <h1 className="text-2xl font-bold">QuickCall</h1>
+                                <p className="text-slate-500 text-sm">Enter details to get your 6-digit ID</p>
+                            </div>
+
+                            <form onSubmit={handleRegister} className="space-y-4">
+                                <input 
+                                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                                    placeholder="Your Name"
+                                    required
+                                    onChange={(e) => setUser({...user, name: e.target.value})}
+                                />
+                                <input 
+                                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                                    placeholder="Phone Number"
+                                    required
+                                    onChange={(e) => setUser({...user, phone: e.target.value})}
+                                />
+                                <button type="submit" className="w-full bg-blue-600 text-white font-bold py-3 rounded-xl shadow-lg active:scale-95 transition-all">
+                                    Create Account
+                                </button>
+                            </form>
+                        </div>
+                    )}
+
+                    {step === 'dashboard' && (
+                        <div className="w-full max-w-md space-y-6">
+                            <div className="bg-white rounded-3xl shadow-lg p-6 border border-slate-100 text-center relative">
+                                <div className="absolute top-4 right-4 flex items-center gap-1 px-2 py-1 bg-green-50 rounded-full border border-green-100">
+                                    <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                                    <span className="text-[10px] font-bold text-green-600 uppercase">Online</span>
+                                </div>
+                                <p className="text-slate-400 text-xs font-bold uppercase mb-2">Your Calling ID</p>
+                                <div className="text-4xl font-mono font-black text-blue-600 tracking-widest bg-blue-50 py-4 rounded-2xl">
+                                    {user.id}
+                                </div>
+                            </div>
+
+                            <div className="bg-white rounded-3xl shadow-lg p-6 border border-slate-100">
+                                <input 
+                                    className="w-full px-4 py-4 bg-slate-50 border border-slate-200 rounded-2xl text-xl font-mono text-center mb-4 focus:ring-2 focus:ring-blue-500 outline-none"
+                                    placeholder="Recipient 6-digit ID"
+                                    maxLength={6}
+                                    onChange={(e) => { setTargetId(e.target.value); setErrorMessage(''); }}
+                                />
+                                <button 
+                                    onClick={checkOnlineAndCall}
+                                    disabled={targetId.length !== 6 || isChecking}
+                                    className="w-full bg-green-500 disabled:bg-slate-300 text-white font-bold py-4 rounded-2xl shadow-lg active:scale-95 transition-all"
+                                >
+                                    {isChecking ? "Checking Status..." : "Start Video Call"}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {(step === 'calling' || step === 'incall') && (
+                        <div className="fixed inset-0 bg-slate-900 z-50 flex flex-col">
+                            <div className="flex-1 relative bg-black">
+                                {step === 'calling' ? (
+                                    <div className="h-full flex flex-col items-center justify-center">
+                                        <div className="w-24 h-24 bg-blue-600 rounded-full flex items-center justify-center animate-bounce-short">
+                                            <Icon name="phone" className="text-white w-10 h-10" />
+                                        </div>
+                                        <h2 className="text-white text-xl font-bold mt-6">Calling {targetId}...</h2>
+                                    </div>
+                                ) : (
+                                    <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+                                )}
+
+                                <div className="absolute top-6 right-6 w-32 md:w-48 aspect-[3/4] bg-slate-800 rounded-2xl overflow-hidden border-2 border-white/20 shadow-2xl">
+                                    <video ref={localVideoRef} autoPlay muted playsInline className="w-full h-full object-cover mirror" />
+                                </div>
+                            </div>
+                            <div className="h-28 bg-slate-900 flex items-center justify-center border-t border-white/10">
+                                <button onClick={endCall} className="w-16 h-16 bg-red-500 text-white rounded-full flex items-center justify-center shadow-lg active:scale-90 transition-all">
+                                    <Icon name="phone-off" className="w-8 h-8" />
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {incomingCall && (
+                        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+                            <div className="bg-white rounded-[2.5rem] w-full max-w-sm p-8 text-center shadow-2xl border border-slate-100">
+                                <div className="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4 relative">
+                                    <Icon name="phone" className="w-10 h-10 animate-wiggle" />
+                                    <div className="absolute inset-0 bg-green-500 rounded-full animate-ping opacity-20"></div>
+                                </div>
+                                <h2 className="text-2xl font-bold">Incoming Call</h2>
+                                <p className="text-slate-500 mb-8 font-mono font-bold tracking-widest mt-2">ID: {incomingCall.peer}</p>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <button onClick={() => { incomingCall.close(); setIncomingCall(null); }} className="bg-slate-100 py-4 rounded-2xl font-bold">Reject</button>
+                                    <button onClick={answerCall} className="bg-green-500 text-white py-4 rounded-2xl font-bold shadow-lg">Answer</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {errorMessage && (
+                        <div className="fixed bottom-6 px-6 py-4 bg-slate-900 text-white rounded-2xl shadow-2xl text-sm font-bold flex items-center gap-3">
+                            <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
+                            {errorMessage}
+                            <button onClick={() => setErrorMessage('')} className="ml-4 opacity-50 hover:opacity-100">✕</button>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
